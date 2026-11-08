@@ -25,12 +25,19 @@ def main(argv=None) -> None:
     settle.add_argument("--both", action="store_true", help="both hold; neither closes")
     sub.add_parser("sleep", help="consolidate offline: check your words against transcripts, merge duplicates "
                    "and labels you confirm, generalize across repos")
+    sub.add_parser("install", help="check credentials, fetch the embedding model, register the server with Claude Code")
+    sub.add_parser("uninstall", help="unregister the server from Claude Code; keeps your memory")
     a = p.parse_args(argv)
 
     if a.cmd == "serve":
         from beliefs.server import build  # imports the MCP and Anthropic SDKs only when serving
 
         build().run()
+        return
+    if a.cmd in ("install", "uninstall"):
+        from beliefs import install
+
+        print("\n".join(install.install() if a.cmd == "install" else install.uninstall()))
         return
 
     store = Store()

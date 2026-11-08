@@ -170,37 +170,67 @@ Claude Code deletes old transcripts, after 30 days by default, so run sleep with
 
 ## Getting started
 
-You need [uv](https://docs.astral.sh/uv/), git and an Anthropic API key in `ANTHROPIC_API_KEY`.
-The server inherits the environment Claude Code starts it with, so export the key in the shell you start Claude Code from.
+You need [uv](https://docs.astral.sh/uv/), git, Claude Code and an Anthropic credential for the judge.
 
-1. Clone the repo and install its dependencies:
-
-   ```sh
-   git clone <this repo> ~/git/beliefs
-   cd ~/git/beliefs
-   uv sync
-   ```
-
-2. Register the server with Claude Code for every project:
+1. Install the `beliefs` command:
 
    ```sh
-   claude mcp add --scope user beliefs -- uv run --directory ~/git/beliefs beliefs serve
+   uv tool install git+https://github.com/jasonroberts79/beliefs
    ```
 
-3. Start a Claude Code session and tell it something, such as "I prefer short answers".
-4. Check that the agent called `observe`, then run `uv run beliefs show` from the repo folder to see the belief.
+2. Connect it to Claude Code:
 
-> [!TIP]
-> The first `observe` or `recall` downloads the embedding model into `~/.beliefs/models`, so that call takes longer.
+   ```sh
+   beliefs install
+   ```
+
+3. Restart any running Claude Code session.
+4. Tell Claude Code something, such as "I prefer short answers".
+5. Run `beliefs show` to see the belief.
+
+`beliefs install` runs four steps, and running it again is safe:
+
+| Step | What it does |
+|---|---|
+| Credentials | Checks that the Anthropic SDK finds a credential, and warns when it finds none |
+| Model | Downloads the embedding model into `~/.beliefs/models`, so the first tool call doesn't wait for it |
+| Server | Registers `beliefs serve` with Claude Code for every project |
+| Permissions | Lets `observe` and `recall` run without a prompt, through Claude Code's user `settings.json` |
+
+The installer passes `BELIEFS_HOME`, `BELIEFS_DB`, the two model variables, `ANTHROPIC_PROFILE` and `ANTHROPIC_CONFIG_DIR` to the server when they are set.
+So the server uses the same memory and credential as your shell, even when Claude Code starts from a desktop app.
+Run `beliefs install` again after you change one of them.
+
+`beliefs uninstall` removes the server and the two permission rules.
+It keeps your memory in `~/.beliefs`.
+Run `uv tool uninstall beliefs` afterwards to remove the command.
+
+### Credentials
+
+The judge and `beliefs sleep` find a credential the way any Anthropic SDK client does:
+
+1. `ANTHROPIC_API_KEY`, when it is set.
+2. `ANTHROPIC_AUTH_TOKEN`, when it is set.
+3. The profile that `ANTHROPIC_PROFILE` names, or else the active profile in `~/.config/anthropic`.
+
+`ant auth login` creates a profile through a browser sign-in to the Claude Console.
+A Claude Code that signs in with a Console account also stores that sign-in as a profile.
+Either way, the judge's calls bill to a Console workspace instead of a Claude subscription.
+
+> [!WARNING]
+> Prefer a profile to an exported `ANTHROPIC_API_KEY`.
+> Claude Code reads `ANTHROPIC_API_KEY` too, and `claude -p` always bills that key instead of your Claude subscription.
+> A Claude Code started from a desktop app or an IDE also never sees a key that your shell exports.
 
 ## Commands
 
 The agent only gets `observe` and `recall`.
 Every command that rewrites history lives in the CLI (command-line interface), so only you can run it.
-Run the commands from the repo folder with `uv run`, such as `uv run beliefs show 4`.
 
 | Command | What it does |
 |---|---|
+| `beliefs install` | Checks credentials, downloads the embedding model, and connects the server to Claude Code |
+| `beliefs uninstall` | Disconnects the server from Claude Code and keeps your memory |
 | `beliefs serve` | Runs the MCP server over standard input and output |
 | `beliefs show [ID]` | Lists every belief, or shows one belief with its full evidence |
 | `beliefs conflicts` | Lists rival beliefs waiting to be settled |
@@ -218,7 +248,7 @@ So retracting a source or purging an event recomputes every belief as if the bad
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | none | The key for the judge and sleep models |
+| `ANTHROPIC_PROFILE` | the active profile | The Anthropic profile for the judge and sleep models, as [Credentials](#credentials) explains |
 | `BELIEFS_HOME` | `~/.beliefs` | The folder for the database, the models and the config |
 | `BELIEFS_DB` | `$BELIEFS_HOME/beliefs.db` | The SQLite database |
 | `BELIEFS_JUDGE_MODEL` | `claude-haiku-5-5` | The model that judges each observation |
@@ -236,9 +266,13 @@ The longest matching folder wins.
 ## Development
 
 ```sh
+uv tool install --editable .       # the installed command runs this checkout's code
 uv run pytest                      # unit tests, with a scripted judge and no network
 uv run python evals/scenarios.py   # scenario evals with the real judge
 ```
+
+The editable install means `beliefs install` registers a command that follows your edits.
+Restart Claude Code after an edit, because each session keeps its own server process.
 
 The unit tests run in about two seconds.
 

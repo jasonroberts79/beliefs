@@ -25,6 +25,8 @@ These are the user's design decisions. Ask before changing one.
 - The judge turns transient API errors (connection, 429, 5xx) into `Unavailable`, which queues the statement. Every other error reaches the caller.
 - Claude Code cancels elicitation in headless sessions, and `ask_user` treats a cancel as "settle later".
 - The live memory is `~/.beliefs/beliefs.db`. Point `BELIEFS_DB` at a temporary file in every script and smoke test.
+- `beliefs install` and `beliefs uninstall` edit the user's Claude Code config. In a smoke test, point `CLAUDE_CONFIG_DIR` and `BELIEFS_HOME` at temporary folders, and pass a fake `claude` in unit tests.
+- The judge authenticates through the Anthropic SDK's credential chain. A profile in `~/.config/anthropic` works without `ANTHROPIC_API_KEY`, so a missing key does not mean a missing credential.
 
 ## Tests and evals
 
