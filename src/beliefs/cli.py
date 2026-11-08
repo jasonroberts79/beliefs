@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from functools import cache
 
 from beliefs.store import Store, render
 
@@ -22,7 +23,8 @@ def main(argv=None) -> None:
     settle.add_argument("winner", type=int)
     settle.add_argument("loser", type=int)
     settle.add_argument("--both", action="store_true", help="both hold; neither closes")
-    sub.add_parser("sleep", help="consolidate offline: merge duplicates and labels you confirm, generalize across repos")
+    sub.add_parser("sleep", help="consolidate offline: check your words against transcripts, merge duplicates "
+                   "and labels you confirm, generalize across repos")
     a = p.parse_args(argv)
 
     if a.cmd == "serve":
@@ -60,7 +62,11 @@ def main(argv=None) -> None:
     elif a.cmd == "settle":
         store.settle(a.winner, a.loser, None if a.both else a.winner, "cli")
     elif a.cmd == "sleep":
-        from beliefs.judge import consolidate, judge
+        from beliefs.judge import check, consolidate, judge
+        from beliefs.transcripts import Transcripts
 
-        lines = store.sleep(consolidate, judge, lambda q: input(f"{q}\n[y/N] ").strip().lower() == "y")
+        ask = lambda q: input(f"{q}\n[y/N] ").strip().lower() == "y"
+        index = cache(Transcripts)  # scans every transcript, so only when a statement needs checking
+        lines = store.verify(lambda text, ts: index().before(text, ts), check, ask)
+        lines += store.sleep(consolidate, judge, ask)
         print("\n".join(lines) or "nothing to consolidate")

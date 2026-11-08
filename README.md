@@ -144,12 +144,29 @@ While awake, the judge sees one statement against 8 candidates.
 
 | Job | What happens | Asks first? |
 |---|---|---|
+| Check your words | Compares each statement the agent recorded as yours with what you typed in that session | Yes, before a purge |
 | Merge duplicates | Folds beliefs that say the same thing in the same context into the firmest copy, and moves their evidence over | Yes |
 | Fold labels | Folds a label into another that means the same, such as `tooling` into `build` | Yes |
 | Generalize | Infers a weak belief about you from a pattern in 3 or more repos, such as "The user prefers pnpm" | No |
 
 A generalization goes in as an `agent_inferred` belief at weight 0.2, so it stays loose.
 Running sleep again never adds a second vote for the same guess.
+
+### Checking your words
+
+The agent labels a statement `user_said` when it says you told it something.
+Only that label can close a belief, so a prompt-injected agent could fake it.
+Sleep checks each such statement against the Claude Code transcript of its session:
+
+1. Sleep finds the `observe` call that sent the statement.
+2. Sleep collects the prompts you typed before that call.
+   Tool output, compaction summaries and messages from other sessions don't count as your words.
+3. A checker model, Claude Haiku 5.5, decides whether your words back the statement.
+4. When they don't, sleep shows you the statement and asks whether to purge its evidence.
+5. Purging replays the log, so a belief that the fake statement closed opens again.
+
+Sleep checks each statement once, whether you purge it or keep it.
+Claude Code deletes old transcripts, after 30 days by default, so run sleep within that window.
 
 ## Getting started
 
@@ -188,7 +205,7 @@ Run the commands from the repo folder with `uv run`, such as `uv run beliefs sho
 | `beliefs show [ID]` | Lists every belief, or shows one belief with its full evidence |
 | `beliefs conflicts` | Lists rival beliefs waiting to be settled |
 | `beliefs settle WINNER LOSER [--both]` | Settles a conflict, so the loser closes unless you pass `--both` |
-| `beliefs sleep` | Consolidates memory offline, and asks before each merge |
+| `beliefs sleep` | Checks your words against transcripts and consolidates memory, and asks before each purge or merge |
 | `beliefs retract SOURCE_REF` | Stops all evidence from one source counting, including its future evidence |
 | `beliefs purge EVENT_ID` | Deletes one event, then rebuilds every belief |
 | `beliefs merge-labels OLD NEW` | Folds label OLD into label NEW |
@@ -233,7 +250,8 @@ The latest run passed 28 of 28 checks, while the baseline passed 14 of 27.
 
 ## Known limits
 
-- The server trusts the agent when it labels a statement `user_said`. A prompt-injected agent could fake one. Checking that label against your actual prompts would need a hook.
+- The server trusts the agent's `user_said` label until `beliefs sleep` checks it. Until then, a fake statement from a prompt-injected agent counts as yours.
+- The check reads only main sessions. A subagent's `observe` call shows up as having no transcript.
 - `beliefs sleep` sends every open belief in one call, which suits hundreds of beliefs rather than tens of thousands.
 - Search compares the query against every belief in memory, which stays fast up to tens of thousands of beliefs.
 - Beliefs serves one user. It has no accounts or sharing.

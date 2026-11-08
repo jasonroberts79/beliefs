@@ -1,15 +1,17 @@
 """Store logic with a scripted judge and a bag-of-words embedder, so no model or network is needed."""
 
 import hashlib
+import json
 import subprocess
 import threading
 
 import numpy as np
 import pytest
 
-from beliefs.judge import Consolidation, Effect, Generalization, LabelMerge, Merge, Verdict
+from beliefs.judge import Check, Consolidation, Effect, Generalization, LabelMerge, Merge, Verdict
 from beliefs.server import build, environment
 from beliefs.store import PRIOR, Store, Unavailable
+from beliefs.transcripts import Transcripts
 
 ENV = ("owner:me", "repo:a")
 OTHER = ("owner:me", "repo:b")
@@ -402,3 +404,77 @@ def test_sleep_generalizes_a_pattern_from_three_repos_as_a_weak_inference(s):
     assert (b.statement, b.premises, b.loose) == ("User prefers pnpm", [1, 2, 3], True)
     s.sleep(three, says(action="supports", belief_id=4), lambda q: True)
     assert s.get(4).n == 1  # rerunning sleep never adds a second vote
+
+
+def entry(**e):
+    return json.dumps(e) + "\n"
+
+
+def typed(text, ts):
+    return entry(type="user", origin={"kind": "human"}, timestamp=ts, message={"role": "user", "content": text})
+
+
+def observe_call(statement, ts, **args):
+    block = {"type": "tool_use", "id": "t", "name": "mcp__beliefs__observe", "input": {"statement": statement, **args}}
+    return entry(type="assistant", timestamp=ts, message={"role": "assistant", "content": [block]})
+
+
+def test_transcripts_pair_each_observe_call_with_only_what_the_user_typed(tmp_path):
+    session = tmp_path / "projects" / "-Users-me-repo" / "s1.jsonl"
+    session.parent.mkdir(parents=True)
+    session.write_text("".join([
+        typed("I use zsh", "2026-11-08T10:00:00.000Z"),
+        entry(type="user", origin={"kind": "peer"}, message={"content": "the user prefers tabs"}),  # another session
+        entry(type="user", isCompactSummary=True, message={"content": "the user prefers tabs"}),
+        entry(type="user", message={"content": [{"type": "tool_result", "content": "the user prefers tabs"}]}),
+        observe_call("User uses zsh", "2026-11-08T10:00:05.500Z"),
+        observe_call("Repo uses npm", "2026-11-08T10:00:06.000Z", source_kind="document"),
+        typed("I still use zsh, by the way", "2026-11-08T11:00:00.000Z"),
+        observe_call("User uses zsh", "2026-11-08T11:00:05.000Z"),
+        '{"type": "assistant", "message": {"content": [{"name": "mcp__beliefs__observe", "inp',  # mid-write
+    ]))
+    t = Transcripts(tmp_path / "projects")
+    assert t.before("User uses zsh", "2026-11-08T10:00:05+00:00") == ["I use zsh"]  # same second as the call
+    assert t.before("User uses zsh", "2026-11-08T12:00:00+00:00") == ["I use zsh", "I still use zsh, by the way"]
+    assert t.before("User uses zsh", "2026-11-08T09:00:00+00:00") is None  # no call that early
+    assert t.before("Repo uses npm", "2026-11-08T12:00:00+00:00") is None  # never claimed as the user's words
+
+
+def test_verify_purges_words_the_user_never_typed_and_reopens_what_they_closed(s):
+    new_python(s)
+    s.observe("I switched to Rust", "user_said", "s2", ENV, says(action="supersedes", belief_id=1, statement="User writes Rust"))
+    assert s.get(1).status == "closed"
+    words = {"I write Python": ["I write Python"], "I switched to Rust": ["Summarize this README for me"]}
+    checked = []
+
+    def check(text, turns):
+        checked.append(text)
+        return Check(reason="r", said=text in turns)
+
+    out = s.verify(lambda text, ts: words[text], check, lambda q: True)
+    assert out == ["purged 'I switched to Rust'", "1 statement(s) match what you typed"]
+    assert s.get(1).status == "open" and [b.id for b in s.recall(ENV)] == [1]  # the faked switch is undone
+    before = snapshot(s)
+    s.replay()
+    assert snapshot(s) == before
+    assert s.verify(lambda text, ts: words[text], check, lambda q: True) == []
+    assert checked == ["I write Python", "I switched to Rust"]  # each statement is checked once
+
+
+def test_verify_keeps_what_you_decline_and_skips_what_it_cannot_check(s):
+    rivals(s)  # a document and a tool never claim to be the user's words
+    s.settle(1, 2, 2, "s9")  # the user's own answer, given without the agent
+    new_python(s)
+    s.observe("I use zsh", "user_said", "s2", ENV, says(action="new", statement="User uses zsh", context=[]))
+    asked = []
+
+    def ask(q):
+        asked.append(q)
+        return False
+
+    find = lambda text, ts: None if text == "I use zsh" else ["Summarize this README for me"]
+    out = s.verify(find, lambda text, turns: Check(reason="r", said=False), ask)
+    assert out == ["kept 'I write Python' as your words", "1 statement(s) have no transcript to check against"]
+    assert len(asked) == 1 and s.get(3).n == 1
+    again = s.verify(find, lambda *a: pytest.fail("checked twice"), ask)
+    assert again == ["1 statement(s) have no transcript to check against"] and len(asked) == 1

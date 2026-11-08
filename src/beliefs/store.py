@@ -21,19 +21,20 @@ import numpy as np
 PRIOR = 0.5  # support and against counts of a belief before any evidence
 WEIGHTS = {"user_said": 1.0, "tool_observed": 1.0, "document": 0.5, "agent_inferred": 0.2}
 # The only source that may close or override a belief. Anything else starts a conflict for the user.
-# ponytail: still trusts the agent's user_said label; grounding it in real prompts needs a hook.
+# ponytail: trusts the agent's user_said label until verify() checks it at sleep; a hook could check it live.
 STRONG = {"user_said"}
 CANDIDATES = 8  # beliefs the judge sees per observation
 TIE = 0.05  # ponytail: fixed recall tie margin; tune from real recall logs
 GENERALIZE = 3  # distinct contexts a pattern must span before sleep infers a belief about the user
 DIGEST = 20  # firm beliefs in the startup digest; Claude Code truncates long instructions
+SETTLED = "the user settled a conflict"  # the reason on a settlement's evidence, which came from the user directly
 HOME = Path(os.environ.get("BELIEFS_HOME", Path.home() / ".beliefs"))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY,
     ts TEXT NOT NULL,
-    kind TEXT NOT NULL,           -- created | evidence | merged | label_merged | context_moved | retracted | settled
+    kind TEXT NOT NULL,           -- created | evidence | merged | label_merged | context_moved | retracted | settled | checked
     belief_id INTEGER,
     data TEXT NOT NULL
 );
@@ -420,6 +421,7 @@ class Store:
                     "UPDATE beliefs SET status = 'closed', superseded_by = ? WHERE id = ?", (data["winner"], loser)
                 )
         # "retracted" changes nothing here: _retracted() makes every apply of that source a no-op.
+        # "checked" changes nothing either: it only stops verify() from asking about the same words twice.
 
     # --- conflicts between rival beliefs ---
 
@@ -454,7 +456,7 @@ class Store:
         if winner not in (a, b, None):
             raise ValueError("winner must be one of the two beliefs, or None for both")
         evidence = {"source_kind": "user_said", "source_ref": source_ref, "text": "settled a conflict",
-                    "reason": "the user settled a conflict", "verdict": "supports", "obs": uuid.uuid4().hex}
+                    "reason": SETTLED, "verdict": "supports", "obs": uuid.uuid4().hex}
         with self._tx():
             for belief_id in [winner] if winner else [a, b]:
                 self._record("evidence", belief_id, evidence)
@@ -529,6 +531,51 @@ class Store:
             env = os.path.commonprefix(contexts)  # works on tuples: the context all the sources share
             # A fixed source ref holds one vote per belief, so rerunning sleep never firms up a guess.
             out.append(self.observe(g.statement, "agent_inferred", "sleep", env, judge, [b.id for b in group]))
+        return out
+
+    def verify(self, find, check, confirm) -> list[str]:
+        """Check each statement the agent recorded as the user's words against what the user typed.
+
+        `find(text, ts)` returns the user's turns before the agent sent `text`, or None without a
+        transcript. A statement the turns do not back waits for `confirm` before its evidence is
+        purged. Purging replays, so a belief that a faked statement closed opens again."""
+        done = {json.loads(r[0])["obs"] for r in self.db.execute("SELECT data FROM events WHERE kind = 'checked'")}
+        claims: dict[str, tuple[str, str, list[int], list[int]]] = {}  # obs -> (ts, text, event ids, belief ids)
+        for e in self.db.execute("SELECT id, ts, belief_id, data FROM events WHERE kind = 'evidence' ORDER BY id"):
+            d = json.loads(e["data"])
+            if d["source_kind"] not in STRONG or d["verdict"] == "irrelevant" or d.get("reason") == SETTLED:
+                continue  # a settlement came from the user's own answer, not through the agent
+            key = d.get("obs") or f"event:{e['id']}"
+            if key in done or self._retracted(d["source_ref"]):
+                continue
+            ts, text, events, ids = claims.setdefault(key, (e["ts"], d["text"], [], []))
+            events.append(e["id"])
+            ids.append(e["belief_id"])
+
+        out, backed, missing = [], 0, 0
+        for key, (ts, text, events, ids) in claims.items():
+            turns = find(text, ts)
+            if turns is None:
+                missing += 1
+                continue
+            verdict = check(text, turns)
+            if verdict.said:
+                backed += 1
+            else:
+                affected = "\n".join(f"  {render(b)}" for i in dict.fromkeys(ids) if (b := self.get(i)))
+                if confirm(f"The agent recorded {text!r} as your words, but the transcript does not back it.\n"
+                           f"  checker: {verdict.reason}\n{affected}\nPurge this evidence?"):
+                    for event_id in events:
+                        self.purge(event_id)
+                    out.append(f"purged {text!r}")
+                    continue
+                out.append(f"kept {text!r} as your words")
+            with self._tx():
+                self._record("checked", None, {"obs": key, "said": verdict.said, "reason": verdict.reason})
+        if backed:
+            out.append(f"{backed} statement(s) match what you typed")
+        if missing:
+            out.append(f"{missing} statement(s) have no transcript to check against")
         return out
 
     def move_context(self, old: str, new: list[str]) -> None:
