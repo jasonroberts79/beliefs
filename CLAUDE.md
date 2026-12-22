@@ -6,6 +6,7 @@ Agent memory as graded beliefs, served to Claude Code over MCP (Model Context Pr
 
 - `uv run pytest` runs offline in about two seconds. Run it after every change.
 - `uv run python evals/scenarios.py` calls the real Claude API and costs money. Run it after changing a prompt in `judge.py` or the planning in `Store._plan`, then compare the pass counts with the ones in `README.md`.
+- `uv run python evals/agent_scenarios.py` runs full Claude Code sessions and costs far more. Ask the user before running it. It is the check for a change to `GUIDE` or a tool description in `server.py`.
 
 ## Invariants
 

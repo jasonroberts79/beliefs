@@ -282,6 +282,17 @@ The latest run passed 28 of 28 checks, while the baseline passed 14 of 27.
 > [!WARNING]
 > The evals call the Claude API a few times per scenario, so each run costs money.
 
+A second eval checks the step before that: whether an agent calls `observe` at all when you say something worth keeping.
+It plays six scripted conversations through real headless Claude Code sessions, among eight decoy servers.
+
+```sh
+uv run python evals/agent_scenarios.py              # sessions as they are today
+uv run python evals/agent_scenarios.py --arm both   # also with a reminder next to each prompt
+```
+
+Each trial is a full agent session, so this eval costs far more than the first one.
+It runs on your Claude Code sign-in, and `--max-usd` sets the point where it starts no more sessions.
+
 ## Known limits
 
 - The server trusts the agent's `user_said` label until `beliefs sleep` checks it. Until then, a fake statement from a prompt-injected agent counts as yours.
